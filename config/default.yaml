@@ -1,0 +1,110 @@
+# All tunables. Secrets stay in .env (FMP_API_KEY, optional LLM_BASE_URL / LLM_MODEL).
+
+paths:
+  data_dir: data
+  reports_dir: reports
+  state_file: data/state/portfolio.json
+  model_file: data/models/production.pkl
+  challenger_file: data/models/challenger.pkl
+
+batch:
+  size: 36                       # names downloaded and scored together
+  min_cached_calls: 2000         # train stays off until this many transcripts are cached
+
+data:
+  start_date: "2019-01-01"       # prices; transcripts use the last transcript_years
+  benchmark: SPY
+  transcript_years: 5
+  universe_sources: [sp500, ndx100]
+  max_symbols: 0                 # 0 means the full eligible universe
+  symbols: []                    # optional explicit list; still passes the filters
+  fmp:
+    base_url: https://financialmodelingprep.com/stable
+    statement_limit: 40          # Ultimate plan; about ten years of quarters
+    min_interval_s: 0.08
+    stale_days: 100
+    guidance_path: ""            # empty: guidance comes from the transcript
+
+universe:
+  min_market_cap: 2000000000
+  min_avg_dollar_volume: 10000000
+  min_price: 10.0
+  adv_window: 60
+
+nlp:
+  base_url: http://127.0.0.1:8000/v1
+  model: Qwen/Qwen2.5-14B-Instruct
+  prompt_version: v2
+  max_chars: 6000
+  timeout_s: 120
+
+features:
+  momentum_days: 126
+  revision_gap_days: 90
+  new_information_delta: 0.15
+  winsor_sigma: 3.0
+
+composite:
+  sentiment: 0.20
+  guidance: 0.20
+  fundamentals: 0.25
+  revisions: 0.15
+  valuation: 0.10
+  momentum: 0.10
+
+labels:
+  horizons: [10, 20, 40, 60]
+  primary_horizon: 20
+  primary_target: ex_sector_20
+
+model:
+  booster: hist_gbdt             # hist_gbdt | lightgbm
+  min_train_quarters: 4
+  elastic_alpha: 0.01
+  elastic_l1_ratio: 0.5
+  n_estimators: 200
+  learning_rate: 0.05
+  max_depth: 3
+  mlp_margin: 0.02               # MLP is used only when it beats boosting by this rank IC
+  random_state: 0
+
+risk:
+  max_annual_vol: 0.50
+  max_leverage: 5.0              # debt / equity; non-positive equity is excluded
+  require_positive_fcf: true
+  vol_window: 60
+
+optimizer:
+  min_names: 5                   # lifted to ceil(1 / max_weight) when that is larger
+  max_names: 10
+  min_weight: 0.05
+  max_weight: 0.15
+  sector_cap: 0.40
+  risk_aversion: 1.0
+  transaction_cost_bps: 10
+  max_one_way_turnover: 0.40
+  horizon_days: 20
+
+rebalance:
+  interval_days: 7
+  min_hold_days: 14
+  min_weight_change: 0.03
+
+execution:
+  mode: "off"                    # off | paper | live
+  allow_live: false
+  host: 127.0.0.1
+  paper_port: 7497
+  live_port: 7496
+  client_id: 17
+  limit_band: 0.005
+  poll_seconds: 5
+  poll_attempts: 6
+  initial_nav: 1000000
+
+backtest:
+  initial_capital: 1000000
+  rf: 0.02
+
+monitor:
+  retrain_every: quarter

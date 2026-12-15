@@ -1,0 +1,54 @@
+[project]
+name = "ai-driven-investment-model"
+version = "0.1.0"
+description = "Earnings-call intelligence model for a 10-name equity portfolio"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=2.2,<3",
+    "pandas>=2.2",
+    "scipy>=1.14",
+    "pyarrow>=17",
+    "requests>=2.32",
+    "lxml>=5",
+    "pyyaml>=6",
+    "typer>=0.12",
+    "cvxpy>=1.6",
+    "scikit-learn>=1.5",
+]
+
+[project.optional-dependencies]
+nlp = [
+    "torch>=2.2",
+    "transformers>=4.44",
+]
+boost = [
+    "lightgbm>=4.5",
+]
+broker = [
+    "ib_insync>=0.9.86",
+]
+dev = [
+    "pytest>=8",
+]
+notebook = [
+    "ipykernel>=6",
+    "jupyterlab>=4",
+    "nbconvert>=7",
+    "matplotlib>=3.9",
+]
+
+[project.scripts]
+aim = "aim.cli:app"
+
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["aim*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

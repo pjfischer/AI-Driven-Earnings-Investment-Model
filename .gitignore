@@ -1,0 +1,13 @@
+.venv/
+data/*
+!data/.gitkeep
+reports/*
+!reports/.gitkeep
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+.ipynb_checkpoints/
+.env
+models/*.joblib
+models/*.pkl

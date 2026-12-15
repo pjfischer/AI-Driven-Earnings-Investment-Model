@@ -1,0 +1,107 @@
+# AI-Driven Earnings Investment Model
+
+The model reads earnings-call transcripts and the financial statements that were already public on the call date, turns them into a fixed set of scores, and ranks a 10-name portfolio. The hand-built weights below are a baseline. The trained model produces the live ranking, and a new model replaces it only when a later walk-forward window beats the one already in use.
+
+Language models run on this machine. FinBERT scores tone. A local OpenAI-compatible server extracts guidance, demand, risks, and whether an answer was direct. Each extraction is cached by the transcript text and the prompt version.
+
+This project does not import Spark Portfolio Manager. It uses the same universe filters: S&P 500 and Nasdaq 100 names, price above $10, 60-day average dollar volume above $10 million, and market cap above $2 billion. Names that fail are written to `data/universe/exclusions.parquet` with the reason.
+
+## Setup
+
+```bash
+cd ~/AI_Driven_Investment_model
+uv venv --python 3.12
+uv pip install -e ".[dev,nlp]"
+cp .env.example .env
+# put the Financial Modeling Prep Ultimate key in FMP_API_KEY
+```
+
+The notebook on this Spark calls the instruction model at `http://127.0.0.1:8000/v1` (`nlp.base_url`, or `LLM_BASE_URL` in `.env`). From another computer on the tailnet, use `http://100.79.207.114:8000/v1`. The model name in `config/default.yaml` (`nlp.model`) must match the server. FinBERT (`ProsusAI/finbert`) downloads on the first `aim score` run.
+
+The same pipeline runs in Jupyter:
+
+```bash
+uv pip install -e ".[notebook]"
+.venv/bin/python -m ipykernel install --user --name aim --display-name "Python (aim)"
+```
+
+Open `notebooks/run_app.ipynb` and select the **Python (aim)** kernel. Leave the vLLM container running. Score in batches, then train only after a few thousand calls are cached:
+
+```bash
+aim batch --until-cached 2000
+```
+
+That downloads and scores about 36 names at a time (`batch.size`) and stops without fitting a model. `aim train` waits until `batch.min_cached_calls` (2000) transcripts are in the local cache. Run the same command again if FMP or the model server stops the job; finished calls are not scored twice. `aim batch --retry-incomplete` puts names with a failed extraction back on the queue.
+
+Interactive Brokers is optional:
+
+```bash
+uv pip install -e ".[broker]"
+```
+
+`execution.mode` defaults to `off`. Paper trading uses port 7497. Live trading also requires `execution.allow_live: true`, which ships as false.
+
+## Pipeline
+
+| Command | What it does |
+|---|---|
+| `aim batch` | Next few dozen names: download, parse, and score. `--until-cached 2000` repeats until that many transcripts are cached. Does not train. |
+| `aim update-data` | Constituents, prices, statements, estimates, surprises, executives, and five years of transcripts. Resumes after a rate limit. |
+| `aim parse` | Splits each transcript into speakers and into prepared remarks versus Q&A. |
+| `aim score` | FinBERT tone for the CEO, CFO, and analysts, plus the cached instruction-model extraction. |
+| `aim build-features` | One row per call, using only filings and prices known at the call, and forward residual returns. |
+| `aim train` | Walk-forward elastic net and gradient-boosted trees. Promotes a challenger only when it wins the latest holdout. |
+| `aim predict` | Scores the latest call for each name with the production model. |
+| `aim backtest` | Replays the portfolio rules. |
+| `aim rebalance` | Writes `recommendations.md` and `trades.csv`. Does not send orders. |
+| `aim execute` | Paper orders through Interactive Brokers, then reconciles fills. |
+| `aim report` | CAGR, drawdown, Sharpe, rank IC, and which transcript features still correlate with returns. |
+
+`aim update-data --symbols AAPL,MSFT --max-symbols 2` limits a first pull.
+
+A full universe refresh is paced. If FMP stops the run, start the same command again; symbols whose newest stored date is inside `data.fmp.stale_days` are skipped.
+
+## What is known at the call
+
+- Statement figures use the filing date, not the quarter end. A filing dated after the call is ignored.
+- Feature prices are the last close on or before the call date.
+- Labels enter at the first close after the call date, so a same-day transcript cannot use that session's close. Horizons are 10, 20, 40, and 60 sessions. The model is fit on the 20-session return minus the sector ETF. The other horizons are stored.
+- Analyst surprises use the earnings history dated on or before the call. An estimate row with no publication date is stored but not used as a feature.
+- A call that repeats the prior guidance and demand outlook and adds no new phrases is marked as not new information.
+
+## Scores
+
+Each transcript feature has a fixed scale, documented in `aim/features/definitions.py`.
+
+The hand-built composite, used only as a benchmark, is:
+
+| Group | Weight |
+|---|---|
+| Sentiment and its change versus the prior call | 20% |
+| Forward guidance | 20% |
+| Fundamental performance | 25% |
+| Estimate revisions | 15% |
+| Valuation (earnings yield) | 10% |
+| Price momentum | 10% |
+
+A missing group is dropped and the remaining weights are renormalized. Fundamental, revision, valuation, and momentum inputs are z-scored inside the call's calendar quarter and clipped at three standard deviations.
+
+## Portfolio
+
+The optimizer holds 7 to 10 names. A 15% position cap cannot fund five names, so the configured minimum of 5 is lifted to 7. Weights stay between 5% and 15%. One sector is capped at 40%. A new position cannot be sold for 14 days unless volatility, leverage, or free cash flow breaks the risk screen. Weight changes below 3% are not traded. One-way turnover above 40% is scaled back, and the uninvested remainder stays in cash rather than forcing extra trades. Transaction costs are 10 basis points per side inside the objective.
+
+Rebalance is weekly, the same cadence as the existing book, so the two trade lists can be compared. `aim rebalance` does not change `data/state/portfolio.json`. `aim execute` updates that file from fills.
+
+## Training
+
+Walk-forward splits follow the call calendar. Each test quarter starts after every training call. Elastic net and a histogram gradient-boosted tree are fit on every fold. A small neural net is used only when it beats both on the last training quarter by `model.mlp_margin` rank IC. The report compares the model with momentum, fundamentals, and the hand-built composite, and records whether the transcript block improves rank IC after fundamentals, revisions, and momentum are already in the model.
+
+Set `model.booster` to `lightgbm` after `uv pip install -e ".[boost]"` to use LightGBM instead of the histogram gradient-boosted tree.
+
+## Tests
+
+```bash
+.venv/bin/python -m pytest -q
+```
+
+Tests use synthetic transcripts and never call FMP, FinBERT, or a broker.
