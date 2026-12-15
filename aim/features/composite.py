@@ -40,7 +40,7 @@ def cross_section_z(frame: pd.DataFrame, columns: list[str], by: str = "call_qua
         if column not in frame.columns:
             out[column] = np.nan
             continue
-        values = pd.to_numeric(frame[column], errors="coerce")
+        values = pd.to_numeric(frame[column], errors="coerce").replace([np.inf, -np.inf], np.nan)
 
         def _z(series: pd.Series) -> pd.Series:
             deviation = series.std(ddof=0)

@@ -34,10 +34,12 @@ def test_feature_price_is_on_or_before_and_label_is_after():
 
 
 def test_repeat_disclosure_is_not_new_information():
-    current = {"guidance_action": "maintained", "demand_outlook": 0.2, "new_phrases": []}
-    prior = {"guidance_action": "maintained", "demand_outlook": 0.22, "new_phrases": []}
+    current = {"guidance_action": "maintained", "demand_outlook": 0.2, "revenue_outlook": 0.1, "new_phrases": []}
+    prior = {"guidance_action": "maintained", "demand_outlook": 0.22, "revenue_outlook": 0.1, "new_phrases": []}
     assert is_new_information(current, prior, threshold=0.15) == 0.0
     current["new_phrases"] = ["AI demand"]
+    assert is_new_information(current, prior, threshold=0.15) == 0.0
+    current["revenue_outlook"] = 0.4
     assert is_new_information(current, prior, threshold=0.15) == 1.0
     assert guidance_surprise("raised", "cut") == pytest.approx(2.0)
 

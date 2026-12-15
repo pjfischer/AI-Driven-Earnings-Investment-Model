@@ -56,23 +56,30 @@ def estimate_revision(earnings: pd.DataFrame, symbol: str, call_date) -> float:
     return (float(latest) - float(prior)) / abs(float(prior))
 
 
+OUTLOOK_FIELDS = ("demand_outlook", "revenue_outlook", "margin_outlook", "capex_outlook")
+
+
 def is_new_information(
     current: dict | None,
     prior: dict | None,
     threshold: float = 0.15,
 ) -> float:
-    """0 when this call repeats the prior outlook and lists no new phrases."""
-    if current is None or prior is None:
-        return 1.0
-    phrases = current.get("new_phrases") or []
-    if phrases:
+    """0 when guidance is unchanged and every outlook score moved by less than the threshold.
+
+    Phrase lists are not used. The extractor emits them on nearly every call, which
+    marked repeat outlooks as new information.
+    """
+    if not current or not prior:
         return 1.0
     if current.get("guidance_action") != prior.get("guidance_action"):
         return 1.0
-    current_demand = current.get("demand_outlook")
-    prior_demand = prior.get("demand_outlook")
-    if _finite(current_demand) and _finite(prior_demand) and abs(float(current_demand) - float(prior_demand)) >= threshold:
-        return 1.0
-    if not _finite(current_demand) or not _finite(prior_demand):
-        return 1.0
+    for field in OUTLOOK_FIELDS:
+        current_value = current.get(field)
+        prior_value = prior.get(field)
+        if not _finite(current_value) and not _finite(prior_value):
+            continue
+        if not _finite(current_value) or not _finite(prior_value):
+            return 1.0
+        if abs(float(current_value) - float(prior_value)) >= threshold:
+            return 1.0
     return 0.0

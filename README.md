@@ -65,9 +65,9 @@ A full universe refresh is paced. If FMP stops the run, start the same command a
 
 - Statement figures use the filing date, not the quarter end. A filing dated after the call is ignored.
 - Feature prices are the last close on or before the call date.
-- Labels enter at the first close after the call date, so a same-day transcript cannot use that session's close. Horizons are 10, 20, 40, and 60 sessions. The model is fit on the 20-session return minus the sector ETF. The other horizons are stored.
+- Labels enter at the first close after the call date, so a same-day transcript cannot use that session's close. Horizons are 10, 20, 40, and 60 sessions. The model is fit on the 60-session return minus the sector ETF. The other horizons are stored.
 - Analyst surprises use the earnings history dated on or before the call. An estimate row with no publication date is stored but not used as a feature.
-- A call that repeats the prior guidance and demand outlook and adds no new phrases is marked as not new information.
+- A call is marked as not new information when guidance is unchanged and the demand, revenue, margin, and capex outlooks all moved by less than 0.15. Phrase lists are ignored, because the extractor emits them on nearly every call.
 
 ## Scores
 
@@ -94,7 +94,7 @@ Rebalance is weekly, the same cadence as the existing book, so the two trade lis
 
 ## Training
 
-Walk-forward splits follow the call calendar. Each test quarter starts after every training call. Elastic net and a histogram gradient-boosted tree are fit on every fold. A small neural net is used only when it beats both on the last training quarter by `model.mlp_margin` rank IC. The report compares the model with momentum, fundamentals, and the hand-built composite, and records whether the transcript block improves rank IC after fundamentals, revisions, and momentum are already in the model.
+Walk-forward splits follow the call calendar. Each test quarter starts after every training call, and a quarter is skipped until it has `model.min_test_names` labeled calls. Features are z-scored inside that quarter and clipped at three standard deviations before the tree model is fit. Every fold uses the histogram gradient-boosted tree. The report compares the model with momentum, fundamentals, and the hand-built composite, and records whether the transcript block improves rank IC after fundamentals, revisions, and momentum are already in the model.
 
 Set `model.booster` to `lightgbm` after `uv pip install -e ".[boost]"` to use LightGBM instead of the histogram gradient-boosted tree.
 

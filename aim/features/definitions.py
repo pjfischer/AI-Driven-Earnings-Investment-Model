@@ -77,7 +77,7 @@ FEATURE_SPECS: dict[str, tuple] = {
     "is_new_information": (
         0.0,
         1.0,
-        "0 when the call repeats the prior outlook and adds no new phrases. 1 otherwise.",
+        "0 when guidance is unchanged and demand, revenue, margin, and capex outlooks all moved by less than 0.15. 1 otherwise.",
     ),
     "revenue_growth": (
         None,

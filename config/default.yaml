@@ -54,18 +54,19 @@ composite:
 
 labels:
   horizons: [10, 20, 40, 60]
-  primary_horizon: 20
-  primary_target: ex_sector_20
+  primary_horizon: 60
+  primary_target: ex_sector_60
 
 model:
   booster: hist_gbdt             # hist_gbdt | lightgbm
   min_train_quarters: 4
+  min_test_names: 50             # skip a quarter until the cross-section is this wide
   elastic_alpha: 0.01
   elastic_l1_ratio: 0.5
   n_estimators: 200
   learning_rate: 0.05
   max_depth: 3
-  mlp_margin: 0.02               # MLP is used only when it beats boosting by this rank IC
+  mlp_margin: 0.02               # unused; every fold uses the tree model
   random_state: 0
 
 risk:
@@ -83,7 +84,7 @@ optimizer:
   risk_aversion: 1.0
   transaction_cost_bps: 10
   max_one_way_turnover: 0.40
-  horizon_days: 20
+  horizon_days: 60
 
 rebalance:
   interval_days: 7

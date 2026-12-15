@@ -152,6 +152,9 @@ def build_panel(
         current = {
             "guidance_action": action,
             "demand_outlook": getattr(record, "demand_outlook", None),
+            "revenue_outlook": getattr(record, "revenue_outlook", None),
+            "margin_outlook": getattr(record, "margin_outlook", None),
+            "capex_outlook": getattr(record, "capex_outlook", None),
             "new_phrases": _phrase_list(getattr(record, "new_phrases", None)),
         }
         previous = prior.get(symbol)

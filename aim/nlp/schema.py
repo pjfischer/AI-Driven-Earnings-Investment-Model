@@ -1,4 +1,4 @@
-"""Fixed extraction schema. A response that misses a field or leaves its range is rejected."""
+"""Fixed extraction schema. A missing field is rejected. A numeric score outside its range is clipped."""
 
 from __future__ import annotations
 
@@ -54,9 +54,7 @@ def _coerce(key: str, value, spec: tuple):
     if kind == "float":
         low, high = spec[1], spec[2]
         number = _float_score(key, value, low, high)
-        if number < low or number > high:
-            raise LLMSchemaError(f"{key} {number} is outside [{low}, {high}]")
-        return number
+        return float(min(max(number, low), high))
     if kind == "int":
         try:
             number = int(value)
@@ -142,8 +140,9 @@ def extraction_prompt(prepared: str, qa: str, prior_summary: str) -> str:
         "dropped_phrases is one number, never a list or a sentence. "
         "Outlook, pricing_power, and similar signed scores are from -1 (worse) to 1 (better). "
         "new_products is 0 when none are discussed and 1 for a major launch. "
-        "Confidence, uncertainty, specificity, disagreement, pressure, constraints, "
-        "and risk scores are from 0 to 1. avoided_questions is a count. "
+        "Confidence, uncertainty, specificity, disagreement, constraints, "
+        "and risk scores are from 0 to 1. competitive_pressure is 0 when competition "
+        "is weak and 1 when it is severe, never a negative number. avoided_questions is a count. "
         "new_phrases and dropped_phrases are short lists of wording that appeared "
         "or disappeared versus the prior call. "
         "Do not treat a repeated disclosure as new.\n\n"

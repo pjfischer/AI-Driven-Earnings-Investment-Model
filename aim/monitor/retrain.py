@@ -33,7 +33,8 @@ def retrain(panel, prices, cfg) -> dict:
     challenger_path = cfg.resolve(cfg.paths.challenger_file)
     production_path = cfg.resolve(cfg.paths.model_file)
     save_model(challenger_path, artifact)
-    incumbent = load_model(production_path)["metrics"] if production_path.exists() else None
+    incumbent_artifact = load_model(production_path) if production_path.exists() else None
+    incumbent = incumbent_artifact["metrics"] if incumbent_artifact and _same_spec(incumbent_artifact, artifact) else None
     promoted = should_promote(artifact["metrics"], incumbent)
     if promoted:
         save_model(production_path, artifact)
@@ -41,6 +42,11 @@ def retrain(panel, prices, cfg) -> dict:
     else:
         reason = "held-out result did not beat the production model"
     return {"promoted": promoted, "reason": reason, "metrics": artifact["metrics"]}
+
+
+def _same_spec(incumbent: dict, challenger: dict) -> bool:
+    """Rank IC is comparable only when the label and the feature scale match."""
+    return incumbent.get("target") == challenger.get("target") and incumbent.get("standardize") == challenger.get("standardize")
 
 
 def _with_predictions(panel, artifact):

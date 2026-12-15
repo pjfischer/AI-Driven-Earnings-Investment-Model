@@ -77,10 +77,10 @@ def _payload(**overrides):
     return base
 
 
-def test_schema_rejects_a_bad_score():
+def test_schema_clips_an_out_of_range_score():
     validate_extraction(_payload())
-    with pytest.raises(LLMSchemaError):
-        validate_extraction(_payload(guidance_confidence=1.4))
+    assert validate_extraction(_payload(guidance_confidence=1.4))["guidance_confidence"] == pytest.approx(1.0)
+    assert validate_extraction(_payload(competitive_pressure=-1.0))["competitive_pressure"] == pytest.approx(0.0)
     with pytest.raises(LLMSchemaError):
         validate_extraction({key: value for key, value in _payload().items() if key != "uncertainty"})
 

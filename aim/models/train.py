@@ -1,8 +1,7 @@
-"""Walk-forward elastic net and gradient-boosted trees.
+"""Walk-forward gradient-boosted trees.
 
 Splits follow the call calendar. A test quarter is never mixed into its training
-rows. The neural net is fit only when it beats boosting on the last training
-quarter by a configured margin.
+rows. Features are z-scored within the quarter, and every fold uses the tree model.
 """
 
 from __future__ import annotations
@@ -15,12 +14,8 @@ import numpy as np
 import pandas as pd
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.ensemble import HistGradientBoostingRegressor
-from sklearn.impute import SimpleImputer
-from sklearn.linear_model import ElasticNet
-from sklearn.neural_network import MLPRegressor
-from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import FunctionTransformer, StandardScaler
 
+from aim.features.composite import cross_section_z
 from aim.features.definitions import (
     FUNDAMENTAL_FEATURES,
     MODEL_FEATURES,
@@ -75,47 +70,6 @@ def _booster(cfg) -> object:
     )
 
 
-def _finite_numbers(values):
-    return np.nan_to_num(np.asarray(values, dtype=float), nan=0.0)
-
-
-def _elastic(cfg) -> Pipeline:
-    return Pipeline(
-        [
-            ("imputer", SimpleImputer(strategy="median")),
-            ("fill", FunctionTransformer(_finite_numbers)),
-            ("scale", StandardScaler()),
-            (
-                "model",
-                ElasticNet(
-                    alpha=float(cfg.model.elastic_alpha),
-                    l1_ratio=float(cfg.model.elastic_l1_ratio),
-                    max_iter=5000,
-                    random_state=int(cfg.model.random_state),
-                ),
-            ),
-        ]
-    )
-
-
-def _mlp(cfg) -> Pipeline:
-    return Pipeline(
-        [
-            ("imputer", SimpleImputer(strategy="median")),
-            ("fill", FunctionTransformer(_finite_numbers)),
-            ("scale", StandardScaler()),
-            (
-                "model",
-                MLPRegressor(
-                    hidden_layer_sizes=(16,),
-                    max_iter=200,
-                    random_state=int(cfg.model.random_state),
-                ),
-            ),
-        ]
-    )
-
-
 def _matrix(frame: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
     present = [column for column in columns if column in frame.columns]
     values = frame[present].apply(pd.to_numeric, errors="coerce")
@@ -123,6 +77,23 @@ def _matrix(frame: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
         if column not in values.columns:
             values[column] = np.nan
     return values[columns]
+
+
+def _model_frame(frame: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
+    """Replace model columns with a within-quarter z-score, clipped at 3 sigma."""
+    out = frame.copy()
+    if "call_date" in out.columns:
+        out["call_date"] = pd.to_datetime(out["call_date"])
+    if "quarter" not in out.columns:
+        if "call_quarter" in out.columns:
+            out["quarter"] = out["call_quarter"].astype(str)
+        elif "call_date" in out.columns:
+            out["quarter"] = out["call_date"].dt.to_period("Q").astype(str)
+    scored = cross_section_z(out, columns, by="quarter")
+    for column in columns:
+        if column in scored.columns:
+            out[column] = scored[column]
+    return out
 
 
 def fit_predict(model, train: pd.DataFrame, test: pd.DataFrame, columns: list[str], target: str) -> np.ndarray:
@@ -138,11 +109,15 @@ def walk_forward(panel: pd.DataFrame, cfg, target: str | None = None) -> tuple[p
     frame = panel.dropna(subset=[target]).copy()
     frame["call_date"] = pd.to_datetime(frame["call_date"])
     frame["quarter"] = frame["call_date"].dt.to_period("Q").astype(str)
-    quarters = sorted(frame["quarter"].unique())
+    columns = [column for column in MODEL_FEATURES if column in frame.columns]
+    frame = _model_frame(frame, columns)
     minimum = int(cfg.model.min_train_quarters)
+    minimum_names = int(cfg.model.min_test_names)
+    counts = frame.groupby("quarter").size()
+    quarters = [quarter for quarter in sorted(frame["quarter"].unique()) if int(counts.get(quarter, 0)) >= minimum_names]
+    frame = frame[frame["quarter"].isin(quarters)].copy()
     predictions = []
     metrics = []
-    columns = [column for column in MODEL_FEATURES if column in frame.columns]
     for index, quarter in enumerate(quarters):
         if index < minimum:
             continue
@@ -173,50 +148,21 @@ def walk_forward(panel: pd.DataFrame, cfg, target: str | None = None) -> tuple[p
 
 
 def _predict_fold(cfg, train, test, columns, target):
-    """Pick elastic net, boosting, or a small net using the last training quarter."""
-    train_quarters = sorted(train["quarter"].unique())
+    """Fit the tree model. Model choice does not switch on a single validation quarter."""
     detail = {"elastic_rank_ic": float("nan"), "boost_rank_ic": float("nan"), "mlp_rank_ic": float("nan"), "transcript_lift": float("nan")}
-    if len(train_quarters) < 2:
-        model = _booster(cfg)
-        return "hist_gbdt", fit_predict(model, train, test, columns, target), detail
-    val_quarter = train_quarters[-1]
-    fit_rows = train[train["quarter"] < val_quarter]
-    val_rows = train[train["quarter"] == val_quarter]
-    if len(fit_rows) < 8 or val_rows.empty:
-        model = _booster(cfg)
-        return "hist_gbdt", fit_predict(model, train, test, columns, target), detail
-    elastic_val = fit_predict(_elastic(cfg), fit_rows, val_rows, columns, target)
-    boost_val = fit_predict(_booster(cfg), fit_rows, val_rows, columns, target)
-    detail["elastic_rank_ic"] = rank_ic(pd.Series(elastic_val), val_rows[target].reset_index(drop=True))
-    detail["boost_rank_ic"] = rank_ic(pd.Series(boost_val), val_rows[target].reset_index(drop=True))
-    chosen = "hist_gbdt"
-    best = detail["boost_rank_ic"]
-    use_mlp = False
-    if _better(detail["elastic_rank_ic"], best):
-        chosen = "elastic_net"
-        best = detail["elastic_rank_ic"]
-    mlp_val = fit_predict(_mlp(cfg), fit_rows, val_rows, columns, target)
-    detail["mlp_rank_ic"] = rank_ic(pd.Series(mlp_val), val_rows[target].reset_index(drop=True))
-    margin = float(cfg.model.mlp_margin)
-    if _better(detail["mlp_rank_ic"], (best if best == best else -1) + margin):
-        use_mlp = True
-        chosen = "mlp"
-    detail["transcript_lift"] = _transcript_lift(cfg, fit_rows, val_rows, target)
-    if use_mlp:
-        predicted = fit_predict(_mlp(cfg), train, test, columns, target)
-    elif chosen == "elastic_net":
-        predicted = fit_predict(_elastic(cfg), train, test, columns, target)
-    else:
-        predicted = fit_predict(_booster(cfg), train, test, columns, target)
-    return chosen, predicted, detail
-
-
-def _better(candidate: float, baseline: float) -> bool:
-    if candidate != candidate:
-        return False
-    if baseline != baseline:
-        return True
-    return candidate > baseline
+    predicted = fit_predict(_booster(cfg), train, test, columns, target)
+    train_quarters = sorted(train["quarter"].unique())
+    if len(train_quarters) >= 2:
+        val_quarter = train_quarters[-1]
+        fit_rows = train[train["quarter"] < val_quarter]
+        val_rows = train[train["quarter"] == val_quarter]
+        if len(fit_rows) >= 8 and not val_rows.empty:
+            detail["boost_rank_ic"] = rank_ic(
+                pd.Series(fit_predict(_booster(cfg), fit_rows, val_rows, columns, target)),
+                val_rows[target].reset_index(drop=True),
+            )
+            detail["transcript_lift"] = _transcript_lift(cfg, fit_rows, val_rows, target)
+    return "hist_gbdt", predicted, detail
 
 
 def _transcript_lift(cfg, train, test, target) -> float:
@@ -268,12 +214,13 @@ def feature_importance(panel: pd.DataFrame, cfg, target: str | None = None) -> p
     target = target or str(cfg.labels.primary_target)
     frame = panel.dropna(subset=[target]).copy()
     frame["quarter"] = pd.to_datetime(frame["call_date"]).dt.to_period("Q").astype(str)
+    columns = [column for column in MODEL_FEATURES if column in frame.columns]
+    frame = _model_frame(frame, columns)
     quarters = sorted(frame["quarter"].unique())
     if len(quarters) < 2:
         return pd.DataFrame(columns=["feature", "importance"])
     train = frame[frame["quarter"] < quarters[-1]]
     model = _booster(cfg)
-    columns = [column for column in MODEL_FEATURES if column in train.columns]
     model.fit(_matrix(train, columns), pd.to_numeric(train[target], errors="coerce"))
     if hasattr(model, "feature_importances_"):
         values = model.feature_importances_
@@ -288,21 +235,20 @@ def fit_production(panel: pd.DataFrame, cfg, target: str | None = None) -> dict:
     target = target or str(cfg.labels.primary_target)
     frame = panel.dropna(subset=[target]).copy()
     frame["quarter"] = pd.to_datetime(frame["call_date"]).dt.to_period("Q").astype(str)
-    quarters = sorted(frame["quarter"].unique())
-    if len(quarters) < int(cfg.model.min_train_quarters) + 1:
-        raise ValueError("not enough quarters to hold out a test window")
-    test_quarter = quarters[-1]
-    train = frame[frame["quarter"] < test_quarter]
-    test = frame[frame["quarter"] == test_quarter]
     columns = [column for column in MODEL_FEATURES if column in frame.columns]
+    frame = _model_frame(frame, columns)
+    quarters = sorted(frame["quarter"].unique())
+    minimum_names = int(cfg.model.min_test_names)
+    counts = frame.groupby("quarter").size()
+    usable = [quarter for quarter in quarters if int(counts.get(quarter, 0)) >= minimum_names]
+    if len(usable) < int(cfg.model.min_train_quarters) + 1:
+        raise ValueError("not enough quarters to hold out a test window")
+    test_quarter = usable[-1]
+    train = frame[frame["quarter"].isin(usable) & (frame["quarter"] < test_quarter)]
+    test = frame[frame["quarter"] == test_quarter]
     chosen, predicted, detail = _predict_fold(cfg, train, test, columns, target)
-    if chosen == "mlp":
-        model = _mlp(cfg)
-    elif chosen == "elastic_net":
-        model = _elastic(cfg)
-    else:
-        model = _booster(cfg)
-        chosen = "hist_gbdt"
+    model = _booster(cfg)
+    chosen = "hist_gbdt"
     model.fit(_matrix(train, columns), pd.to_numeric(train[target], errors="coerce"))
     scored = test[["symbol", "call_date"]].copy()
     scored["predicted"] = model.predict(_matrix(test, columns))
@@ -314,7 +260,14 @@ def fit_production(panel: pd.DataFrame, cfg, target: str | None = None) -> dict:
         "quintile_spread": quintile_spread(scored["predicted"], scored["actual"]),
         **detail,
     }
-    return {"model": model, "features": columns, "target": target, "metrics": metrics, "chosen": chosen}
+    return {
+        "model": model,
+        "features": columns,
+        "target": target,
+        "standardize": "quarter_z",
+        "metrics": metrics,
+        "chosen": chosen,
+    }
 
 
 def save_model(path: Path, artifact: dict) -> None:
@@ -329,5 +282,7 @@ def load_model(path: Path) -> dict:
 
 
 def predict_frame(artifact: dict, frame: pd.DataFrame) -> pd.Series:
-    values = artifact["model"].predict(_matrix(frame, artifact["features"]))
+    columns = list(artifact["features"])
+    scored = _model_frame(frame, columns) if artifact.get("standardize") == "quarter_z" else frame
+    values = artifact["model"].predict(_matrix(scored, columns))
     return pd.Series(values, index=frame.index, name="predicted")

@@ -21,6 +21,7 @@ def _panel() -> pd.DataFrame:
             row["symbol"] = f"S{name:02d}"
             row["call_date"] = call
             row["ex_sector_20"] = signal
+            row["ex_sector_60"] = signal
             row["hand_composite"] = signal
             row["sector"] = "Information Technology"
             rows.append(row)
@@ -29,11 +30,13 @@ def _panel() -> pd.DataFrame:
 
 def test_walk_forward_uses_only_earlier_quarters():
     cfg = load_config()
+    cfg["labels"]["primary_target"] = "ex_sector_20"
     cfg["model"]["n_estimators"] = 25
     cfg["model"]["min_train_quarters"] = 4
-    cfg["model"]["mlp_margin"] = 1.0
+    cfg["model"]["min_test_names"] = 8
     predicted, metrics = walk_forward(_panel(), cfg)
     assert not predicted.empty
+    assert (metrics["model"] == "hist_gbdt").all()
     assert rank_ic(predicted["predicted"], predicted["ex_sector_20"]) > 0.3
     assert metrics["rank_ic"].notna().any()
     for quarter, group in predicted.groupby("quarter"):
