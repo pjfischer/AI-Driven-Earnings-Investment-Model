@@ -273,6 +273,72 @@ def fit_production(panel: pd.DataFrame, cfg, target: str | None = None) -> dict:
     }
 
 
+def fit_quarterly_models(panel: pd.DataFrame, cfg) -> tuple[dict[str, object], list[str]]:
+    """Fit one tree per quarter using only earlier quarters.
+
+    The dictionary key is the quarter that tree is allowed to score. A call in
+    that quarter is not in the training rows.
+    """
+    target = str(cfg.labels.primary_target)
+    if panel is None or panel.empty or target not in panel.columns:
+        return {}, []
+    frame = panel.dropna(subset=[target]).copy()
+    frame["call_date"] = pd.to_datetime(frame["call_date"])
+    columns = [column for column in MODEL_FEATURES if column in frame.columns]
+    if not columns or frame.empty:
+        return {}, columns
+    # The panel's quarter column is the fiscal quarter number. The model splits on the calendar quarter.
+    frame["quarter"] = frame["call_date"].dt.to_period("Q").astype(str)
+    frame = _model_frame(frame, columns)
+    minimum = int(cfg.model.min_train_quarters)
+    minimum_names = int(cfg.model.min_test_names)
+    counts = frame.groupby("quarter").size()
+    quarters = [quarter for quarter in sorted(frame["quarter"].unique()) if int(counts.get(quarter, 0)) >= minimum_names]
+    models: dict[str, object] = {}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        for index, quarter in enumerate(quarters):
+            if index < minimum:
+                continue
+            train = frame[frame["quarter"] < quarter]
+            if len(train) < 8:
+                continue
+            model = _booster(cfg)
+            model.fit(_matrix(train, columns), pd.to_numeric(train[target], errors="coerce"))
+            models[quarter] = model
+        if len(quarters) > minimum:
+            train = frame[frame["quarter"].isin(quarters)]
+            if len(train) >= 8:
+                model = _booster(cfg)
+                model.fit(_matrix(train, columns), pd.to_numeric(train[target], errors="coerce"))
+                models[str(pd.Period(quarters[-1], freq="Q") + 1)] = model
+    return models, columns
+
+
+def score_available(model, rows: pd.DataFrame, columns: list[str]) -> np.ndarray:
+    """Score this cross-section. Z-scores use only the rows passed in."""
+    frame = rows.copy()
+    frame["asof"] = "asof"
+    scored = cross_section_z(frame, columns, by="asof")
+    for column in columns:
+        if column in scored.columns:
+            frame[column] = scored[column]
+    return np.asarray(model.predict(_matrix(frame, columns)), dtype=float)
+
+
+def model_for_date(models: dict[str, object], day) -> object | None:
+    """The tree whose training quarter closed before this date."""
+    if not models:
+        return None
+    quarter = str(pd.Timestamp(day).to_period("Q"))
+    if quarter in models:
+        return models[quarter]
+    earlier = [key for key in models if key < quarter]
+    if not earlier:
+        return None
+    return models[max(earlier)]
+
+
 def save_model(path: Path, artifact: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "wb") as handle:

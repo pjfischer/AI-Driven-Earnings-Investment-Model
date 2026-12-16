@@ -144,12 +144,65 @@ def test_backtest_holds_new_positions_and_charges_turnover():
     cfg["rebalance"]["min_hold_days"] = 14
     cfg["optimizer"]["max_one_way_turnover"] = 1.0
     result = run_backtest(panel, pd.DataFrame(price_rows), cfg, dates[0], dates[-1])
-    first = {item for item in result["holdings"].iloc[0]["holdings"].split(",") if item}
-    second = {item for item in result["holdings"].iloc[1]["holdings"].split(",") if item}
+    held = result["holdings"]
+    rebalance_dates = list(dict.fromkeys(held["date"].tolist()))
+    first = set(held.loc[held["date"] == rebalance_dates[0], "symbol"])
+    second = set(held.loc[held["date"] == rebalance_dates[1], "symbol"])
     assert first
     assert first <= second
+    assert (held["price"] > 0).all()
     assert result["turnover"] > 0
+    assert len(result["equity"]) == len(dates)
     assert result["equity"]["equity"].iloc[-1] > 0
+
+
+def test_backtest_ignores_a_call_that_has_not_happened_yet():
+    from aim.config import load_config
+    from aim.portfolio.backtest import run_backtest
+
+    symbols = [f"N{i:02d}" for i in range(8)]
+    dates = pd.bdate_range("2024-01-02", periods=15)
+    price_rows = []
+    for symbol in [*symbols, "LATER", "SPY"]:
+        for step, day in enumerate(dates):
+            price_rows.append({"symbol": symbol, "date": day, "close": 50 + step, "volume": 2_000_000})
+    rows = [
+        {
+            "symbol": symbol,
+            "call_date": dates[0],
+            "predicted": 0.05,
+            "annual_vol": 0.2,
+            "leverage": 0.4,
+            "fcf": 1.0,
+            "sector": "Tech",
+        }
+        for symbol in symbols
+    ]
+    rows.append(
+        {
+            "symbol": "LATER",
+            "call_date": dates[-1],
+            "predicted": 5.0,
+            "annual_vol": 0.2,
+            "leverage": 0.4,
+            "fcf": 1.0,
+            "sector": "Other",
+        }
+    )
+    cfg = load_config()
+    cfg["rebalance"]["interval_days"] = 1
+    cfg["rebalance"]["min_hold_days"] = 14
+    cfg["optimizer"]["max_one_way_turnover"] = 1.0
+    result = run_backtest(pd.DataFrame(rows), pd.DataFrame(price_rows), cfg, dates[0], dates[-1])
+    held = result["holdings"]
+    first_day = held["date"].iloc[0]
+    last_day = str(pd.Timestamp(dates[-1]).date())
+    assert "LATER" not in set(held.loc[held["date"] == first_day, "symbol"])
+    assert "LATER" in set(held.loc[held["date"] == last_day, "symbol"])
+    curve = result["equity"]
+    compounded = float(curve["equity"].iloc[0] * (1 + curve["daily_return"]).prod())
+    assert float(curve["equity"].iloc[-1]) == pytest_approx(compounded)
+    assert float(curve["equity"].iloc[0]) < float(cfg.backtest.initial_capital)
 
 
 def test_risk_screen():

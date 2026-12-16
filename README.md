@@ -78,7 +78,7 @@ uv pip install -e ".[broker]"
 | `aim monthly` | Predictions, then the monthly rebalance. Does not train. |
 | `aim quarterly` | Retrains the histogram gradient-boosted tree. Does not rebalance. |
 | `aim daily` | One-day return of the target book versus SPY. |
-| `aim backtest` | Replays the portfolio rules on a weekly step. |
+| `aim backtest` | Walks each trading day from 2025-01-01 through five years. Uses only calls known that day and compounds daily returns. |
 | `aim rebalance` | Writes `recommendations.md` and `trades.csv`. Does not train or send orders. |
 | `aim execute` | Paper orders through Interactive Brokers, then reconciles fills. |
 | `aim report` | CAGR, drawdown, Sharpe, rank IC, and which transcript features still correlate with returns. |
@@ -116,7 +116,7 @@ A missing group is dropped and the remaining weights are renormalized. Fundament
 
 The optimizer holds 7 to 10 names. A 15% position cap cannot fund five names, so the configured minimum of 5 is lifted to 7. Weights stay between 5% and 15%. One sector is capped at 40%. A new position cannot be sold for 14 days unless volatility, leverage, or free cash flow breaks the risk screen. Weight changes below 3% are not traded. One-way turnover above 40% is scaled back, and the uninvested remainder stays in cash rather than forcing extra trades. Transaction costs are 10 basis points per side inside the objective.
 
-The live book is rebalanced monthly. The historical backtest still steps weekly so it can be compared with the other book. `aim rebalance` saves target weights for the daily mark and does not change `data/state/portfolio.json`. `aim execute` updates that file from fills.
+The live book is rebalanced monthly. `aim backtest` starts on 1 January 2025 and walks every trading day through 31 December 2029, stopping early if prices run out. On each day it keeps only earnings calls that have already happened, refreshes scores when a new call arrives, and changes holdings on the rebalance interval. The equity curve is the compounded daily close-to-close return, and `holdings.csv` records the weight, execution price, and shares. `aim rebalance` saves target weights for the daily mark and does not change `data/state/portfolio.json`. `aim execute` updates that file from fills.
 
 ## Training
 

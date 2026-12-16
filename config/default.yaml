@@ -105,6 +105,8 @@ execution:
   initial_nav: 1000000
 
 backtest:
+  start: "2025-01-01"            # first day with a long enough call history to score
+  end: "2029-12-31"              # five years later; the run stops at the last stored trading day
   initial_capital: 1000000
   rf: 0.02
 

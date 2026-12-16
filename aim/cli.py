@@ -24,6 +24,7 @@ from aim.models.train import (
     baseline_report,
     feature_importance,
     fit_production,
+    fit_quarterly_models,
     load_model,
     predict_frame,
     save_model,
@@ -235,15 +236,25 @@ def _predict(cfg) -> int:
 @app.command()
 def backtest(
     config: Path | None = typer.Option(None, "--config"),
-    start: str = typer.Option("2022-01-01"),
-    end: str = typer.Option("2026-12-31"),
+    start: str = typer.Option("2025-01-01"),
+    end: str = typer.Option("2029-12-31"),
 ) -> None:
-    """Replay the portfolio rules on stored predictions."""
+    """Walk each trading day from 2025-01-01 for five years, using only calls known that day."""
     cfg = _config(config)
     root = data_root(cfg)
-    panel = _panel_with_scores(root)
-    score_col = "predicted" if "predicted" in panel.columns and panel["predicted"].notna().any() else "hand_composite"
-    result = run_backtest(panel, read_table(root / "prices" / "eod.parquet"), cfg, start, end, score_col=score_col)
+    panel = read_table(root / "features" / "panel.parquet")
+    models, columns = fit_quarterly_models(panel, cfg)
+    score_col = "predicted" if models else "hand_composite"
+    result = run_backtest(
+        panel,
+        read_table(root / "prices" / "eod.parquet"),
+        cfg,
+        start,
+        end,
+        score_col=score_col,
+        models=models,
+        feature_columns=columns,
+    )
     report_dir = cfg.resolve(cfg.paths.reports_dir) / f"backtest_{start}_{end}"
     report_dir.mkdir(parents=True, exist_ok=True)
     result["equity"].to_csv(report_dir / "equity.csv", index=False)
@@ -258,6 +269,11 @@ def backtest(
             cost=result["cost"],
             rf=float(cfg.backtest.rf),
         )
+    stats["start"] = result["start"]
+    stats["end"] = result["end"]
+    stats["trading_days"] = result["trading_days"]
+    stats["rebalances"] = result["rebalances"]
+    stats["models"] = len(models)
     (report_dir / "metrics.json").write_text(json.dumps(_plain(stats), indent=2))
     typer.echo(json.dumps(_plain(stats)))
 

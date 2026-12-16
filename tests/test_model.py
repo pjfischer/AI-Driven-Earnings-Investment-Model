@@ -5,7 +5,7 @@ import pandas as pd
 
 from aim.config import load_config
 from aim.features.definitions import MODEL_FEATURES
-from aim.models.train import rank_ic, walk_forward
+from aim.models.train import fit_quarterly_models, rank_ic, walk_forward
 from aim.monitor.performance import should_promote
 
 
@@ -41,6 +41,20 @@ def test_walk_forward_uses_only_earlier_quarters():
     assert metrics["rank_ic"].notna().any()
     for quarter, group in predicted.groupby("quarter"):
         assert (pd.to_datetime(group["call_date"]).dt.to_period("Q").astype(str) == quarter).all()
+
+
+def test_quarterly_models_use_the_calendar_quarter():
+    cfg = load_config()
+    cfg["labels"]["primary_target"] = "ex_sector_60"
+    cfg["model"]["n_estimators"] = 10
+    cfg["model"]["min_train_quarters"] = 4
+    cfg["model"]["min_test_names"] = 8
+    panel = _panel()
+    panel["quarter"] = 1
+    models, _columns = fit_quarterly_models(panel, cfg)
+    assert models
+    assert all("Q" in key for key in models)
+    assert "1" not in models
 
 
 def test_promotion_requires_both_rank_ic_and_replay_sharpe():
