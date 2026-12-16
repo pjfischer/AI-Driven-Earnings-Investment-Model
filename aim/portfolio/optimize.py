@@ -123,6 +123,7 @@ def allocate(
     max_turnover: float,
     min_change: float,
     horizon_days: int = 20,
+    min_position: float = 0.03,
 ) -> pd.Series:
     """Maximize predicted return net of risk and transaction costs."""
     ranked = [symbol for symbol in scores.sort_values(ascending=False).index if symbol in scores.index]
@@ -159,7 +160,50 @@ def allocate(
     # that leaves cash is left alone, because rescaling would trade more.
     if 0.98 <= total <= 1.02:
         series = series / total
+    series = _sweep_small_holdings(series, selected, min_position, max_weight)
     return series.sort_values(ascending=False)
+
+
+def _sweep_small_holdings(series: pd.Series, recommended: list[str], min_position: float, max_weight: float) -> pd.Series:
+    """Sell holdings below the minimum position and add that weight to the recommended names."""
+    if series.empty or min_position <= 0:
+        return series
+    recommended_set = set(recommended)
+    dust = [name for name, weight in series.items() if name not in recommended_set and float(weight) < min_position]
+    if not dust:
+        return series
+    freed = float(series.loc[dust].sum())
+    kept = series.drop(index=dust)
+    recipients = [name for name in recommended if name in kept.index and float(kept[name]) > 0]
+    if not recipients:
+        recipients = [name for name in recommended if name in kept.index]
+    if not recipients or freed <= 0:
+        return kept
+    kept = _give_weight(kept, recipients, freed, max_weight)
+    return kept[kept > 1e-4]
+
+
+def _give_weight(series: pd.Series, recipients: list[str], amount: float, max_weight: float) -> pd.Series:
+    """Add weight in proportion to what the recipients already hold, without passing the position cap."""
+    remaining = float(amount)
+    for _ in range(len(recipients) + 1):
+        if remaining <= 1e-8:
+            break
+        room = pd.Series({name: max(0.0, max_weight - float(series[name])) for name in recipients})
+        room = room[room > 1e-8]
+        if room.empty:
+            break
+        base = series.reindex(room.index).astype(float).clip(lower=0)
+        if float(base.sum()) <= 0:
+            base = pd.Series(1.0, index=room.index)
+        share = base / float(base.sum()) * remaining
+        give = pd.concat([share.rename("share"), room.rename("room")], axis=1).min(axis=1)
+        for name, extra in give.items():
+            series.loc[name] = float(series.loc[name]) + float(extra)
+        remaining -= float(give.sum())
+        if float(give.sum()) <= 1e-8:
+            break
+    return series
 
 
 def _solve(mu, covariance, current, lower, upper, names, sectors, sector_cap, risk_aversion, cost_rate):

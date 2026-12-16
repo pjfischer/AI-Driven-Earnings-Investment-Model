@@ -33,6 +33,29 @@ aim batch --until-cached 2000
 
 That downloads and scores about 36 names at a time (`batch.size`) and stops without fitting a model. `aim train` waits until `batch.min_cached_calls` (2000) transcripts are in the local cache. Run the same command again if FMP or the model server stops the job; finished calls are not scored twice. `aim batch --retry-incomplete` puts names with a failed extraction back on the queue.
 
+`aim nightly` refreshes end-of-day prices for the eligible universe, SPY, and the sector ETFs, then downloads any transcript that is not already stored and scores those names. A cron job runs it at 11:00pm Eastern:
+
+```bash
+0 23 * * * cd ~/AI_Driven_Investment_model && .venv/bin/aim nightly >> data/state/nightly.log 2>&1
+30 6 * * * cd ~/AI_Driven_Investment_model && .venv/bin/aim daily >> data/state/daily.log 2>&1
+0 8 1 * * cd ~/AI_Driven_Investment_model && .venv/bin/aim monthly >> data/state/monthly.log 2>&1
+0 7 1 1,4,7,10 * cd ~/AI_Driven_Investment_model && .venv/bin/aim quarterly >> data/state/quarterly.log 2>&1
+```
+
+The day's new calls are written to `reports/<date>/nightly.md`. Cached transcripts are not scored again. After a new call is scored, the five call signals are rebuilt: sentiment, guidance, fundamentals, revisions, and valuation. Leave the local model server running so a new call can be scored that night.
+
+Retraining and rebalancing are separate jobs:
+
+| Activity | When | Command |
+|---|---|---|
+| New earnings calls and prices | 11:00pm every day | `aim nightly` |
+| Five call signals | After each new call, inside the nightly run | `aim nightly` |
+| Stock predictions and the portfolio | 8:00am on the first day of the month | `aim monthly` |
+| Histogram gradient-boosted tree retrain | 7:00am on the first day of January, April, July, and October | `aim quarterly` |
+| Portfolio performance versus SPY | 6:30am every day | `aim daily` |
+
+`aim monthly` never fits a model. `aim quarterly` never writes a trade list. The quarterly fit uses the histogram gradient-boosted tree already in production. The daily mark uses the target weights saved by the last rebalance and appends `reports/performance/daily.csv`. The historical backtest still steps weekly.
+
 Interactive Brokers is optional:
 
 ```bash
@@ -50,10 +73,13 @@ uv pip install -e ".[broker]"
 | `aim parse` | Splits each transcript into speakers and into prepared remarks versus Q&A. |
 | `aim score` | FinBERT tone for the CEO, CFO, and analysts, plus the cached instruction-model extraction. |
 | `aim build-features` | One row per call, using only filings and prices known at the call, and forward residual returns. |
-| `aim train` | Walk-forward elastic net and gradient-boosted trees. Promotes a challenger only when it wins the latest holdout. |
-| `aim predict` | Scores the latest call for each name with the production model. |
-| `aim backtest` | Replays the portfolio rules. |
-| `aim rebalance` | Writes `recommendations.md` and `trades.csv`. Does not send orders. |
+| `aim train` | Fits the model. Does not rebalance. |
+| `aim predict` | Scores the latest call for each name with the production model. Does not train. |
+| `aim monthly` | Predictions, then the monthly rebalance. Does not train. |
+| `aim quarterly` | Retrains the histogram gradient-boosted tree. Does not rebalance. |
+| `aim daily` | One-day return of the target book versus SPY. |
+| `aim backtest` | Replays the portfolio rules on a weekly step. |
+| `aim rebalance` | Writes `recommendations.md` and `trades.csv`. Does not train or send orders. |
 | `aim execute` | Paper orders through Interactive Brokers, then reconciles fills. |
 | `aim report` | CAGR, drawdown, Sharpe, rank IC, and which transcript features still correlate with returns. |
 
@@ -90,13 +116,13 @@ A missing group is dropped and the remaining weights are renormalized. Fundament
 
 The optimizer holds 7 to 10 names. A 15% position cap cannot fund five names, so the configured minimum of 5 is lifted to 7. Weights stay between 5% and 15%. One sector is capped at 40%. A new position cannot be sold for 14 days unless volatility, leverage, or free cash flow breaks the risk screen. Weight changes below 3% are not traded. One-way turnover above 40% is scaled back, and the uninvested remainder stays in cash rather than forcing extra trades. Transaction costs are 10 basis points per side inside the objective.
 
-Rebalance is weekly, the same cadence as the existing book, so the two trade lists can be compared. `aim rebalance` does not change `data/state/portfolio.json`. `aim execute` updates that file from fills.
+The live book is rebalanced monthly. The historical backtest still steps weekly so it can be compared with the other book. `aim rebalance` saves target weights for the daily mark and does not change `data/state/portfolio.json`. `aim execute` updates that file from fills.
 
 ## Training
 
 Walk-forward splits follow the call calendar. Each test quarter starts after every training call, and a quarter is skipped until it has `model.min_test_names` labeled calls. Features are z-scored inside that quarter and clipped at three standard deviations before the tree model is fit. Every fold uses the histogram gradient-boosted tree. The report compares the model with momentum, fundamentals, and the hand-built composite, and records whether the transcript block improves rank IC after fundamentals, revisions, and momentum are already in the model.
 
-Set `model.booster` to `lightgbm` after `uv pip install -e ".[boost]"` to use LightGBM instead of the histogram gradient-boosted tree.
+`aim quarterly` fits the same histogram gradient-boosted tree as `aim train`. Set `schedule.retrain_booster` to `lightgbm` after `uv pip install -e ".[boost]"` only if a later comparison shows it beats this tree on the same 60-session target.
 
 ## Tests
 

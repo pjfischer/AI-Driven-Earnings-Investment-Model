@@ -14,12 +14,12 @@ from aim.data.batch import cached_calls, min_cached_calls, prompt_version, run_b
 from aim.data.env import env_value
 from aim.data.fmp import FMPClient, FMPPlanError
 from aim.data.loader import data_root, update_all
+from aim.data.nightly import run_nightly
 from aim.nlp.llm import LLMConnectionError
 from aim.data.store import read_table, write_table
 from aim.execution.ibkr import ExecutionError, execute_orders, reconcile
 from aim.execution.recommendations import order_intents, write_recommendations
-from aim.features.panel import build_panel
-from aim.labels.returns import attach_labels
+from aim.features.build import rebuild_features
 from aim.models.train import (
     baseline_report,
     feature_importance,
@@ -29,6 +29,7 @@ from aim.models.train import (
     save_model,
     walk_forward,
 )
+from aim.monitor.daily import record_daily, save_targets
 from aim.monitor.performance import (
     feature_effectiveness,
     performance_stats,
@@ -43,6 +44,7 @@ from aim.nlp.segment import parse_frame
 from aim.nlp.sentiment import FinBERTScorer
 from aim.portfolio.backtest import run_backtest
 from aim.portfolio.rebalance import build_targets
+from aim.schedule import run_monthly, run_quarterly
 from aim.portfolio.state import load_state, save_state
 
 app = typer.Typer(add_completion=False, help="Earnings-call investment model")
@@ -50,14 +52,6 @@ app = typer.Typer(add_completion=False, help="Earnings-call investment model")
 
 def _config(path: Path | None):
     return load_config(path)
-
-
-def _sectors(root: Path) -> pd.Series:
-    eligible = read_table(root / "universe" / "eligible.parquet")
-    if eligible.empty or "sector" not in eligible.columns:
-        return pd.Series(dtype=object)
-    frame = eligible.set_index("ticker") if "ticker" in eligible.columns else eligible
-    return frame["sector"]
 
 
 def _panel_with_scores(root: Path) -> pd.DataFrame:
@@ -129,25 +123,26 @@ def score(config: Path | None = typer.Option(None, "--config")) -> None:
     typer.echo(f"scored {len(frame)} calls")
 
 
+@app.command()
+def nightly(config: Path | None = typer.Option(None, "--config")) -> None:
+    """Refresh prices, download new transcripts, score them, and write today's report."""
+    cfg = _config(config)
+    root = data_root(cfg)
+    _configure_batch_log(root)
+    try:
+        client = FMPClient.from_config(cfg)
+    except FMPPlanError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=1) from exc
+    summary = run_nightly(cfg, client)
+    typer.echo(json.dumps({key: summary[key] for key in ("report", "prices", "transcripts", "symbols", "stopped", "score_note")}))
+
+
 @app.command("build-features")
 def build_features(config: Path | None = typer.Option(None, "--config")) -> None:
     """Build the point-in-time feature panel and forward-return labels."""
-    cfg = _config(config)
-    root = data_root(cfg)
-    panel = build_panel(
-        read_table(root / "nlp" / "scores.parquet"),
-        read_table(root / "fundamentals" / "statements.parquet"),
-        read_table(root / "fundamentals" / "surprises.parquet"),
-        read_table(root / "prices" / "eod.parquet"),
-        _sectors(root),
-        dict(cfg.composite),
-        momentum_days=int(cfg.features.momentum_days),
-        vol_window=int(cfg.risk.vol_window),
-        new_information_delta=float(cfg.features.new_information_delta),
-    )
-    panel = attach_labels(panel, read_table(root / "prices" / "eod.parquet"), list(cfg.labels.horizons), str(cfg.data.benchmark))
-    write_table(root / "features" / "panel.parquet", panel)
-    typer.echo(f"wrote {len(panel)} feature rows")
+    count = rebuild_features(_config(config))
+    typer.echo(f"wrote {count} feature rows")
 
 
 @app.command()
@@ -183,8 +178,12 @@ def batch(
 
 @app.command()
 def train(config: Path | None = typer.Option(None, "--config")) -> None:
-    """Walk-forward test, then fit a challenger on the latest held-out quarter."""
+    """Fit the model. Does not rebalance the portfolio."""
     cfg = _config(config)
+    typer.echo(json.dumps(_train(cfg)))
+
+
+def _train(cfg) -> dict:
     root = data_root(cfg)
     if not training_ready(root, cfg):
         count = cached_calls(root, prompt_version(cfg))
@@ -208,13 +207,18 @@ def train(config: Path | None = typer.Option(None, "--config")) -> None:
     except ValueError as exc:
         typer.echo(str(exc))
         raise typer.Exit(code=1) from exc
-    typer.echo(json.dumps({"promoted": result["promoted"], "reason": result["reason"], "metrics": _plain(result["metrics"])}))
+    payload = {"promoted": result["promoted"], "reason": result["reason"], "metrics": _plain(result["metrics"])}
+    return payload
 
 
 @app.command()
 def predict(config: Path | None = typer.Option(None, "--config")) -> None:
-    """Score the latest call for each symbol with the production model."""
-    cfg = _config(config)
+    """Score the latest call for each symbol with the production model. Does not train or rebalance."""
+    count = _predict(_config(config))
+    typer.echo(f"predicted {count} names")
+
+
+def _predict(cfg) -> int:
     root = data_root(cfg)
     path = cfg.resolve(cfg.paths.model_file)
     if not path.exists():
@@ -225,7 +229,7 @@ def predict(config: Path | None = typer.Option(None, "--config")) -> None:
     artifact = load_model(path)
     latest["predicted"] = predict_frame(artifact, latest).to_numpy()
     write_table(root / "features" / "latest_predictions.parquet", latest)
-    typer.echo(f"predicted {len(latest)} names")
+    return len(latest)
 
 
 @app.command()
@@ -260,8 +264,12 @@ def backtest(
 
 @app.command()
 def rebalance(config: Path | None = typer.Option(None, "--config")) -> None:
-    """Write target weights and a trade list. Does not send orders."""
-    cfg = _config(config)
+    """Write the monthly target weights and trade list. Does not train or send orders."""
+    report = _rebalance(_config(config))
+    typer.echo(f"wrote {report}")
+
+
+def _rebalance(cfg) -> str:
     root = data_root(cfg)
     latest = read_table(root / "features" / "latest_predictions.parquet")
     panel = latest if not latest.empty else read_table(root / "features" / "panel.parquet")
@@ -272,7 +280,35 @@ def rebalance(config: Path | None = typer.Option(None, "--config")) -> None:
     decision = build_targets(panel, state, as_of, cfg)
     report = cfg.resolve(cfg.paths.reports_dir) / decision["as_of"] / "recommendations.md"
     write_recommendations(report, decision)
-    typer.echo(f"wrote {report}")
+    save_targets(cfg, decision)
+    return str(report)
+
+
+@app.command()
+def daily(config: Path | None = typer.Option(None, "--config")) -> None:
+    """Mark the latest target weights against SPY. Does not train or rebalance."""
+    mark = record_daily(_config(config))
+    typer.echo(json.dumps(_plain(mark)))
+
+
+@app.command()
+def monthly(config: Path | None = typer.Option(None, "--config")) -> None:
+    """Generate predictions and rebalance. Does not retrain the model."""
+    cfg = _config(config)
+    summary = run_monthly(lambda: _predict(cfg), lambda: _rebalance(cfg))
+    typer.echo(json.dumps(_plain(summary)))
+
+
+@app.command()
+def quarterly(config: Path | None = typer.Option(None, "--config")) -> None:
+    """Retrain the histogram gradient-boosted tree. Does not rebalance the portfolio."""
+    cfg = _config(config)
+    try:
+        summary = run_quarterly(cfg, lambda: _train(cfg))
+    except RuntimeError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=1) from exc
+    typer.echo(json.dumps(_plain(summary)))
 
 
 @app.command()

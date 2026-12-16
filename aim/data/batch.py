@@ -258,6 +258,20 @@ def _next_symbols(cfg, root: Path, width: int) -> list[str]:
     return pending_symbols(tickers, excluded_symbols(root), settled_symbols(root), width)
 
 
+def score_symbols(cfg, symbols: list[str]) -> int:
+    """Parse and score these symbols. Cached calls are not sent to the model again."""
+    root = data_root(cfg)
+    version = prompt_version(cfg)
+    lock = BatchLock(root)
+    lock.acquire()
+    try:
+        _parse_symbols(root, symbols)
+        _score_symbols(cfg, root, symbols, version, None, None)
+    finally:
+        lock.release()
+    return len(symbols)
+
+
 def _parse_symbols(root: Path, symbols: list[str]) -> None:
     transcripts = read_table(root / "transcripts" / "raw.parquet")
     if transcripts.empty or "symbol" not in transcripts.columns:

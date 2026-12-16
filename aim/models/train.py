@@ -59,8 +59,11 @@ def _booster(cfg) -> object:
                 random_state=int(cfg.model.random_state),
                 verbosity=-1,
             )
-        except ImportError:
-            pass
+        except ImportError as exc:
+            raise RuntimeError(
+                "LightGBM is not installed. The scheduled retrain uses the histogram gradient-boosted tree. "
+                "Install the extra with: uv pip install -e '.[boost]'"
+            ) from exc
     return HistGradientBoostingRegressor(
         max_iter=int(cfg.model.n_estimators),
         learning_rate=float(cfg.model.learning_rate),

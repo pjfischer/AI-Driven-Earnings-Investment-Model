@@ -68,3 +68,4 @@ def test_transcript_window_and_resume():
     assert record["content"] == "Hello"
     existing = pd.DataFrame({"symbol": ["AAA"], "call_date": [pd.Timestamp("2026-11-01")]})
     assert symbols_due(existing, ["AAA", "BBB"], "call_date", 100, today=pd.Timestamp("2026-12-10").date()) == ["BBB"]
+    assert symbols_due(existing, ["AAA"], "call_date", 0, today=pd.Timestamp("2026-12-10").date()) == ["AAA"]

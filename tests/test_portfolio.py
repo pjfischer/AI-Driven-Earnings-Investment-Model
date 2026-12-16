@@ -5,6 +5,7 @@ import pandas as pd
 
 from aim.portfolio.optimize import (
     _cap_turnover,
+    _sweep_small_holdings,
     allocate,
     locked_symbols,
     minimum_names,
@@ -65,6 +66,46 @@ def test_holding_period_blocks_a_sale_until_a_hard_exit():
     weights = _allocate(scores=scores, locked=["N11"], volatility=pd.Series(0.2, index=symbols))
     assert "N11" in weights.index
     assert weights["N11"] >= 0.05 - 1e-3
+
+
+def test_three_percent_is_kept_and_smaller_holdings_are_sold():
+    recommended = [f"N{i:02d}" for i in range(10)]
+    weights = pd.Series({symbol: 0.092 for symbol in recommended})
+    weights["KEEP"] = 0.03
+    weights["SELL"] = 0.025
+    weights["DUST"] = 0.025
+    cleaned = _sweep_small_holdings(weights, recommended, 0.03, 0.15)
+    assert "SELL" not in cleaned.index
+    assert "DUST" not in cleaned.index
+    assert cleaned["KEEP"] == pytest_approx(0.03)
+    assert set(recommended) <= set(cleaned.index)
+    assert cleaned.sum() == pytest_approx(1)
+    assert cleaned.max() <= 0.15 + 1e-6
+
+
+def test_holdings_under_three_percent_are_sold_into_the_recommended_book():
+    symbols = [f"N{i:02d}" for i in range(10)]
+    dust = [f"D{i:02d}" for i in range(15)]
+    names = [*symbols, *dust]
+    scores = pd.Series(0.0, index=names)
+    for index, symbol in enumerate(symbols):
+        scores[symbol] = 1 - index * 0.01
+    sectors = pd.Series({name: f"S{index % 5}" for index, name in enumerate(names)})
+    current = pd.Series({symbol: 0.0925 for symbol in symbols})
+    for name in dust:
+        current[name] = 0.005
+    weights = _allocate(
+        scores=scores,
+        sectors=sectors,
+        volatility=pd.Series(0.2, index=names),
+        current=current,
+        max_turnover=0.05,
+        min_position=0.03,
+    )
+    assert set(dust).isdisjoint(weights.index)
+    assert len(weights) <= 10
+    assert weights.sum() == pytest_approx(1)
+    assert weights.max() <= 0.15 + 1e-3
 
 
 def test_turnover_cap_leaves_cash_instead_of_forcing_trades():

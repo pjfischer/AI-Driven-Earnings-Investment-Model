@@ -79,6 +79,7 @@ optimizer:
   min_names: 5                   # lifted to ceil(1 / max_weight) when that is larger
   max_names: 10
   min_weight: 0.05
+  min_position: 0.03             # a smaller holding is sold and added to the recommended names
   max_weight: 0.15
   sector_cap: 0.40
   risk_aversion: 1.0
@@ -108,4 +109,8 @@ backtest:
   rf: 0.02
 
 monitor:
-  retrain_every: quarter
+  retrain_every: quarter         # model fit only; rebalance stays on its own monthly run
+
+schedule:
+  signals: [sentiment, guidance, fundamentals, revisions, valuation]
+  retrain_booster: hist_gbdt     # quarterly fit; monthly rebalance does not train

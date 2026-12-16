@@ -61,6 +61,7 @@ def build_targets(panel: pd.DataFrame, state: dict, as_of, cfg, score_col: str =
             float(cfg.optimizer.max_one_way_turnover),
             float(cfg.rebalance.min_weight_change),
             int(cfg.optimizer.horizon_days),
+            float(cfg.optimizer.min_position),
         )
     trades = _trades(current, weights)
     one_way = 0.5 * float(trades["delta"].abs().sum()) if not trades.empty else 0.0
