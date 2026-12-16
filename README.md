@@ -25,7 +25,9 @@ uv pip install -e ".[notebook]"
 .venv/bin/python -m ipykernel install --user --name aim --display-name "Python (aim)"
 ```
 
-Open `notebooks/run_app.ipynb` and select the **Python (aim)** kernel. Leave the vLLM container running. Score in batches, then train only after a few thousand calls are cached:
+Open `notebooks/run_app.ipynb` and select the **Python (aim)** kernel. It runs the same nightly, daily, monthly, and quarterly jobs as the schedule below. The backtest cell walks the trailing two years one trading day at a time. Leave the vLLM container running.
+
+A full historical catch-up, before those jobs have anything to update, is:
 
 ```bash
 aim batch --until-cached 2000
@@ -54,7 +56,7 @@ Retraining and rebalancing are separate jobs:
 | Histogram gradient-boosted tree retrain | 7:00am on the first day of January, April, July, and October | `aim quarterly` |
 | Portfolio performance versus SPY | 6:30am every day | `aim daily` |
 
-`aim monthly` never fits a model. `aim quarterly` never writes a trade list. The quarterly fit uses the histogram gradient-boosted tree already in production. The daily mark uses the target weights saved by the last rebalance and appends `reports/performance/daily.csv`. The historical backtest still steps weekly.
+`aim monthly` never fits a model. `aim quarterly` never writes a trade list. The quarterly fit uses the histogram gradient-boosted tree already in production. The daily mark uses the target weights saved by the last rebalance and appends `reports/performance/daily.csv`. `aim backtest` walks every trading day and compounds the close-to-close return.
 
 Interactive Brokers is optional:
 
@@ -114,7 +116,7 @@ A missing group is dropped and the remaining weights are renormalized. Fundament
 
 ## Portfolio
 
-The optimizer holds 7 to 10 names. A 15% position cap cannot fund five names, so the configured minimum of 5 is lifted to 7. Weights stay between 5% and 15%. One sector is capped at 40%. A new position cannot be sold for 14 days unless volatility, leverage, or free cash flow breaks the risk screen. Weight changes below 3% are not traded. One-way turnover above 40% is scaled back, and the uninvested remainder stays in cash rather than forcing extra trades. Transaction costs are 10 basis points per side inside the objective.
+The optimizer holds 7 to 10 names. A 15% position cap cannot fund five names, so the configured minimum of 5 is lifted to 7. Weights stay between 5% and 15%. One sector is capped at 40%. A new position cannot be sold for 14 days unless volatility, leverage, or free cash flow breaks the risk screen. Weight changes below 3% are not traded. A holding under 3% that is not in the recommended book is sold, and that weight is added to the recommended names. One-way turnover above 40% is scaled back, and the uninvested remainder stays in cash rather than forcing extra trades. Transaction costs are 10 basis points per side inside the objective.
 
 The live book is rebalanced monthly. `aim backtest` starts on 1 January 2025 and walks every trading day through 31 December 2029, stopping early if prices run out. On each day it keeps only earnings calls that have already happened, refreshes scores when a new call arrives, and changes holdings on the rebalance interval. The equity curve is the compounded daily close-to-close return, and `holdings.csv` records the weight, execution price, and shares. `aim rebalance` saves target weights for the daily mark and does not change `data/state/portfolio.json`. `aim execute` updates that file from fills.
 
