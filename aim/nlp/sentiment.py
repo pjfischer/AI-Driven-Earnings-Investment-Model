@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import sys
+
+
 def clip_tone(positive: float, negative: float) -> float:
     """Net tone in ``[-1, 1]``. Neutral probability is kept by the caller and is not part of the net."""
     tone = float(positive) - float(negative)
@@ -47,7 +50,9 @@ class FinBERTScorer:
             from transformers import AutoModelForSequenceClassification, AutoTokenizer
         except ImportError as exc:
             raise RuntimeError(
-                "FinBERT scoring needs the nlp extra: uv pip install -e '.[nlp]'"
+                f"FinBERT is not installed for {sys.executable}. "
+                "Select the Python (aim) kernel, or install the extra in that environment with: "
+                "uv pip install -e '.[nlp]'"
             ) from exc
         self._tokenizer = AutoTokenizer.from_pretrained(self.model_name)
         self._model = AutoModelForSequenceClassification.from_pretrained(self.model_name)
