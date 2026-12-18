@@ -80,7 +80,7 @@ optimizer:
   max_names: 10
   min_weight: 0.05
   min_position: 0.03             # a smaller holding is sold and added to the recommended names
-  max_weight: 0.15
+  max_weight: 0.25
   sector_cap: 0.40
   risk_aversion: 1.0
   transaction_cost_bps: 10

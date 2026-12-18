@@ -108,6 +108,16 @@ def test_holdings_under_three_percent_are_sold_into_the_recommended_book():
     assert weights.max() <= 0.15 + 1e-3
 
 
+def test_turnover_cap_cash_is_invested_without_breaking_the_caps():
+    symbols = [f"N{i:02d}" for i in range(12)]
+    sectors = pd.Series({symbol: f"S{index % 5}" for index, symbol in enumerate(symbols)})
+    weights = _allocate(max_weight=0.25, max_turnover=0.40, sectors=sectors)
+    assert weights.sum() == pytest_approx(1)
+    assert weights.max() <= 0.25 + 1e-6
+    for sector, group in weights.groupby(sectors.reindex(weights.index)):
+        assert float(group.sum()) <= 0.40 + 1e-6
+
+
 def test_turnover_cap_leaves_cash_instead_of_forcing_trades():
     capped = _cap_turnover(np.ones(10) / 10, np.zeros(10), 0.10)
     one_way = 0.5 * np.abs(capped).sum()

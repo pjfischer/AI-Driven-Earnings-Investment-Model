@@ -1,8 +1,9 @@
 """Cardinality-constrained allocation.
 
-A 15% position cap cannot fund five names, so the minimum holding count is
-lifted to whatever the cap requires. Locked names inside the holding period
-stay in the book unless a hard risk limit trips.
+A position cap that cannot fund the requested names raises the holding count.
+Locked names inside the holding period stay in the book unless a hard risk
+limit trips. Cash left by the turnover cap is invested up to the position cap
+and the sector cap.
 """
 
 from __future__ import annotations
@@ -156,11 +157,11 @@ def allocate(
     series = pd.Series(weights, index=names)
     series = series[series > 1e-4]
     total = float(series.sum())
-    # Solver noise around a fully invested book is rescaled. A turnover cap
-    # that leaves cash is left alone, because rescaling would trade more.
+    # Solver noise around a fully invested book is rescaled.
     if 0.98 <= total <= 1.02:
         series = series / total
     series = _sweep_small_holdings(series, selected, min_position, max_weight)
+    series = _invest_cash(series, selected, sector_map, max_weight, sector_cap)
     return series.sort_values(ascending=False)
 
 
@@ -181,6 +182,43 @@ def _sweep_small_holdings(series: pd.Series, recommended: list[str], min_positio
         return kept
     kept = _give_weight(kept, recipients, freed, max_weight)
     return kept[kept > 1e-4]
+
+
+def _invest_cash(series: pd.Series, selected: list[str], sectors: dict[str, str], max_weight: float, sector_cap: float) -> pd.Series:
+    """Put uninvested weight into the selected names without passing either cap."""
+    if series.empty:
+        return series
+    recipients = [name for name in selected if name in series.index]
+    for _ in range(len(recipients) + 2):
+        gap = 1.0 - float(series.sum())
+        if gap <= 1e-6 or not recipients:
+            break
+        used: dict[str, float] = {}
+        for name, weight in series.items():
+            sector = sectors.get(name, "Unknown")
+            used[sector] = used.get(sector, 0.0) + float(weight)
+        room: dict[str, float] = {}
+        for name in recipients:
+            sector = sectors.get(name, "Unknown")
+            space = min(max(0.0, max_weight - float(series[name])), max(0.0, sector_cap - used.get(sector, 0.0)))
+            if space > 1e-8:
+                room[name] = space
+        if not room:
+            break
+        room_series = pd.Series(room)
+        give = room_series / float(room_series.sum()) * gap
+        give = pd.concat([give.rename("give"), room_series.rename("room")], axis=1).min(axis=1)
+        for sector in set(sectors.get(name, "Unknown") for name in give.index):
+            members = [name for name in give.index if sectors.get(name, "Unknown") == sector]
+            sector_room = max(0.0, sector_cap - used.get(sector, 0.0))
+            offered = float(give.loc[members].sum())
+            if offered > sector_room + 1e-8 and offered > 0:
+                give.loc[members] = give.loc[members] * (sector_room / offered)
+        if float(give.sum()) <= 1e-8:
+            break
+        for name, extra in give.items():
+            series.loc[name] = float(series.loc[name]) + float(extra)
+    return series[series > 1e-4]
 
 
 def _give_weight(series: pd.Series, recipients: list[str], amount: float, max_weight: float) -> pd.Series:
