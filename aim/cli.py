@@ -31,6 +31,7 @@ from aim.models.train import (
     walk_forward,
 )
 from aim.monitor.daily import record_daily, save_targets
+from aim.monitor.mail import send_daily_report
 from aim.monitor.performance import (
     feature_effectiveness,
     performance_stats,
@@ -302,9 +303,15 @@ def _rebalance(cfg) -> str:
 
 @app.command()
 def daily(config: Path | None = typer.Option(None, "--config")) -> None:
-    """Mark the latest target weights against SPY. Does not train or rebalance."""
-    mark = record_daily(_config(config))
-    typer.echo(json.dumps(_plain(mark)))
+    """Mark the book, then email the nightly note, recommendations, trades, and performance."""
+    cfg = _config(config)
+    mark = record_daily(cfg)
+    try:
+        mailed = send_daily_report(cfg, mark)
+    except (RuntimeError, OSError, TimeoutError) as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(code=1) from exc
+    typer.echo(json.dumps(_plain({**mark, **mailed})))
 
 
 @app.command()
